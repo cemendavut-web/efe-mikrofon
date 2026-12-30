@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>EFE-BOT · Mikrofon</title>
+<style>
+:root{color-scheme:dark;--bg:#0b1420;--panel:#101e2e;--line:#2b4052;--accent:#82e8c9;--text:#eef3f8;--muted:#acbbcb}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;min-height:100dvh;background:radial-gradient(ellipse at 50% 0,#1a3443,var(--bg) 52%);color:var(--text);font:16px/1.55 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;padding:24px 16px;display:grid;place-items:center}
+main{width:100%;max-width:500px}
+header{display:flex;align-items:center;gap:12px;margin-bottom:22px}
+.brand{display:grid;place-items:center;background:linear-gradient(140deg,#79e5c5,#a4c8ff);color:#142d38;width:45px;height:45px;border-radius:15px;font-weight:900;font-size:25px}
+h1{font-size:22px;line-height:1.2;margin:0}
+small,.muted{color:var(--muted);font-size:13px}
+.panel{border:1px solid var(--line);border-radius:20px;background:var(--panel);padding:24px}
+h2{font-size:20px;margin:0 0 8px}
+p{margin:0 0 16px}
+.micArea{text-align:center;padding:8px 0 20px}
+.mic{width:100px;height:100px;border-radius:50%;display:inline-grid;place-items:center;background:#1e473f;color:var(--accent);border:2px solid #4e9382;font-size:36px;cursor:pointer;transition:background .2s}
+.mic[aria-pressed=true]{background:#4e3038;color:#ffc0bf;border-color:#e68b8b;animation:pulse 1.5s infinite}
+@keyframes pulse{50%{box-shadow:0 0 0 11px #e68b8b25}}
+.status{min-height:46px;margin:10px 0 0;font-size:14px;color:var(--muted)}
+label{font-weight:650;font-size:14px;display:block;margin-bottom:6px}
+textarea{font:inherit;width:100%;color:var(--text);background:#0e1927;border:1px solid var(--line);border-radius:12px;min-height:120px;padding:13px;resize:vertical}
+.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+button.action{font:inherit;font-weight:650;border:1px solid var(--line);border-radius:10px;padding:10px 13px;background:#182b3e;color:var(--text);cursor:pointer}
+button.primary{background:var(--accent);color:#102b29;border:0}
+button:disabled{opacity:.45;cursor:not-allowed;animation:none}
+button:focus-visible,textarea:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+footer{padding-top:16px;color:var(--muted);font-size:12px}
+#count{text-align:right}
+[hidden]{display:none!important}
+@media(max-width:400px){.panel{padding:17px}.mic{width:84px;height:84px}.actions button{flex-grow:1}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+<header><div class="brand" aria-hidden="true">E</div><div><h1>EFE-BOT</h1><small>Türkçe sesli giriş</small></div></header>
+<section class="panel" aria-label="Mikrofon">
+<h2>Mikrofonla konuş</h2>
+<p class="muted">Düğmeye bas, konuş ve yazıya dönüşen metni kontrol et.</p>
+<div class="micArea">
+<button class="mic" id="mic" type="button" aria-label="Dinlemeyi başlat" aria-pressed="false">
+<svg viewBox="0 0 24 24" width="42" height="42" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8"/></svg>
+</button>
+<div id="status" class="status" role="status" aria-live="polite">Mikrofon kapalı.</div>
+</div>
+<label for="transcript">Konuşma metni</label>
+<textarea id="transcript" maxlength="2000" placeholder="Konuştuğun metin burada görünecek."></textarea>
+<div class="muted" id="count">0/2000</div>
+<div class="actions">
+<button id="transfer" class="action primary" type="button" hidden disabled>EFE-BOT'a aktar</button>
+<button id="copy" class="action primary" type="button" disabled>Metni kopyala</button>
+<button id="clear" class="action" type="button" disabled>Temizle</button>
+</div>
+</section>
+<footer>Ses yalnızca düğmeye bastığında açılır. Tarayıcının çevrimiçi ses tanıma hizmeti sesini işleyebilir. Bu sayfa ses kaydetmez, kişisel hesap, API anahtarı veya hafıza içermez. Gizli bilgileri seslendirme.</footer>
+</main>
+<script>
+"use strict";
+(() => {
+  const $ = id => document.getElementById(id);
+  const mic=$("mic"), transcript=$("transcript"), status=$("status"), copy=$("copy"), clear=$("clear"), transfer=$("transfer");
+  const Recognition=window.SpeechRecognition||window.webkitSpeechRecognition;
+  let active=null, transferTimer=null;
+  const setStatus=s=>{status.textContent=s;};
+
+  // Sonraki EFE-BOT surumunden acildiginda tum iletiler yalnizca
+  // dogrulanmis Google Apps Script origin'ine ve beklenen pencereye gider.
+  // Tek basina acildiginda sadece kopyalama ozelligi calisir.
+  const fragment=new URLSearchParams(location.hash.slice(1));
+  const target=fragment.get("origin")||"";
+  const nonce=fragment.get("nonce")||"";
+  const opener=window.opener;
+  const bridge=!!opener &&
+    /^https:\/\/(?:script\.google\.com|(?:[a-z0-9-]+-)?script\.googleusercontent\.com)$/i.test(target) &&
+    /^[a-f0-9]{32,64}$/.test(nonce);
+  transfer.hidden=!bridge;
+
+  function update(){
+    const n=transcript.value.length, has=!!transcript.value.trim();
+    $("count").textContent=n+"/2000";
+    clear.disabled=!has||!!active;
+    copy.disabled=!has||!!active;
+    transfer.disabled=!has||!!active||transferTimer!==null;
+    mic.disabled=!Recognition||!window.isSecureContext;
+    mic.setAttribute("aria-pressed",String(!!active));
+    mic.setAttribute("aria-label",active?"Dinlemeyi durdur":"Dinlemeyi başlat");
+  }
+  function stop(){
+    const r=active;
+    if(!r)return;
+    try{setStatus("Dinleme bitiriliyor…");r.stop();}
+    catch(_){active=null;try{r.abort();}catch(_){}update();}
+  }
+  function cancel(){
+    const r=active;active=null;
+    if(r)try{r.abort();}catch(_){}
+    update();
+  }
+  function start(){
+    if(active){stop();return;}
+    if(!Recognition||!window.isSecureContext){setStatus("Bu tarayıcı veya bağlantı mikrofon özelliğini desteklemiyor.");return;}
+    let r;
+    try{r=new Recognition();}catch(_){setStatus("Ses tanıma başlatılamadı.");return;}
+    r.lang="tr-TR";r.maxAlternatives=1;r.continuous=false;r.interimResults=false;
+    active=r;update();setStatus("Mikrofon izni bekleniyor…");
+    let recognized=false;
+    r.onstart=()=>{if(active===r)setStatus("Dinliyorum…");};
+    r.onresult=e=>{
+      if(active!==r)return;
+      const results=[];
+      for(let i=e.resultIndex||0;i<e.results.length;i++){
+        if(e.results[i].isFinal!==false&&e.results[i][0])results.push(e.results[i][0].transcript);
+      }
+      const text=results.join(" ").trim();
+      if(!text)return;
+      recognized=true;
+      const combined=(transcript.value.trim()?transcript.value.trim()+" ":"")+text;
+      transcript.value=combined.slice(0,2000);
+      setStatus(combined.length>2000?"Metin 2000 karakterde kesildi. Kontrol et.":"Yazıya çevrildi. Metni kontrol edebilirsin.");
+      update();
+    };
+    r.onerror=e=>{
+      if(active!==r)return;
+      active=null;update();
+      const errors={"not-allowed":"Mikrofon izni verilmedi.","service-not-allowed":"Ses tanıma hizmeti engellendi.","audio-capture":"Mikrofon bulunamadı.","no-speech":"Ses algılanmadı. Tekrar dene.","network":"Ses tanıma hizmetine ulaşılamadı.","language-not-supported":"Türkçe ses tanıma desteklenmiyor.","aborted":"Dinleme durduruldu."};
+      setStatus(errors[e.error]||"Ses tanıma tamamlanamadı.");
+    };
+    r.onend=()=>{
+      if(active!==r)return;
+      active=null;update();
+      if(!recognized)setStatus("Dinleme sona erdi. Yeniden konuşabilirsin.");
+    };
+    try{r.start();}catch(_){active=null;update();setStatus("Mikrofon başlatılamadı. Tarayıcı izinlerini kontrol et.");}
+  }
+  mic.addEventListener("click",start);
+  transcript.addEventListener("input",update);
+  clear.addEventListener("click",()=>{if(active)return;transcript.value="";setStatus("Metin temizlendi.");update();});
+  copy.addEventListener("click",async()=>{
+    if(active||!transcript.value.trim())return;
+    try{await navigator.clipboard.writeText(transcript.value);setStatus("Metin kopyalandı. EFE-BOT'a yapıştırabilirsin.");}
+    catch(_){transcript.focus();transcript.select();setStatus("Metin seçildi. Klavyeden kopyala ve EFE-BOT'a yapıştır.");}
+  });
+  transfer.addEventListener("click",()=>{
+    if(!bridge||active||!transcript.value.trim()||transferTimer!==null)return;
+    if(opener.closed){setStatus("EFE-BOT penceresi kapalı. Metni kopyalayabilirsin.");return;}
+    try{
+      opener.postMessage({type:"efe-voice-result",nonce:nonce,text:transcript.value},target);
+      transferTimer=setTimeout(()=>{transferTimer=null;update();setStatus("Aktarım doğrulanamadı. Metni kopyalayabilirsin.");},3500);
+      setStatus("EFE-BOT'a aktarılıyor…");update();
+    }catch(_){setStatus("Aktarım yapılamadı. Metni kopyalayabilirsin.");}
+  });
+  window.addEventListener("message",event=>{
+    if(!bridge||event.origin!==target||event.source!==opener||transferTimer===null)return;
+    const d=event.data;
+    if(!d||d.type!=="efe-voice-ack"||d.nonce!==nonce)return;
+    clearTimeout(transferTimer);transferTimer=null;update();
+    setStatus(d.ok===true?"Metin EFE-BOT'a aktarıldı. Orada kontrol edip gönder.":"EFE-BOT metni kabul etmedi. Kopyalayabilirsin.");
+  });
+  document.addEventListener("visibilitychange",()=>{if(document.hidden&&active){cancel();setStatus("Dinleme durduruldu.");}});
+  window.addEventListener("pagehide",cancel);
+  update();
+  if(!window.isSecureContext)setStatus("Mikrofon için güvenli HTTPS bağlantısı gerekiyor.");
+  else if(!Recognition)setStatus("Bu tarayıcı ses tanımayı desteklemiyor. Klavyenin mikrofonunu kullanabilirsin.");
+})();
+</script>
+</body>
+</html>
